@@ -94,8 +94,14 @@ public enum Coin implements INamedIconOptions {
         return Component.translatable(getTranslationKey()).getString().toLowerCase(Locale.ROOT);
     }
 
+    public String getTranslatedNamePlural() {
+        return Component.translatable(getTranslationKey() + ".plural").getString().toLowerCase(Locale.ROOT);
+    }
+
     public String getName(int amount) {
-        return getTranslatedName() + (amount != 1 ? "s" : "");
+        // Use a dedicated plural translation key instead of blindly appending "s",
+        // which only made sense for English and produced e.g. "푼s" in other languages.
+        return amount != 1 ? getTranslatedNamePlural() : getTranslatedName();
     }
 
     public String getDisplayName() {
