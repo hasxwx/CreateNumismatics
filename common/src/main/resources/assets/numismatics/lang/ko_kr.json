@@ -30,7 +30,7 @@
   "block.numismatics.vendor.tooltip.mode": "모드",
   "block.numismatics.vendor.tooltip.price": "대금: %s %s, %s¤",
   "block.numismatics.vendor.tooltip.stock": "재고",
-  "block.numismatics.vendor.tooltip.summary": "플레이어 상점을 통해 아이템을 거래합니다. _우클릭_으로 1개 거래, _Shift 우클릭_으로 대량 거래(손에 든 것 모두 팔기 / 한 스택 구매)합니다. 소유자는 _옆면의 노란 표식을 우클릭_해 설정합니다.",
+  "block.numismatics.vendor.tooltip.summary": "플레이어 상점을 통해 아이템을 거래합니다. _우클릭_으로 1개 거래, _Shift 우클릭_으로 대량 거래(손에 든 것 모두 팔기 / 한 스택 구매)합니다. 소유자는 _전면 카운터의 색깔 네모를 우클릭_해 설정합니다.",
   "block.numismatics.vendor.tooltip.trade_item": "거래할 아이템",
   "command.numismatics.arguments.enum.invalid": "오류: 잘못된 값 '%s'. 유효한 값: %s",
   "gui.numismatics.bank_terminal.balance": "잔액: %s %s, %s¤",

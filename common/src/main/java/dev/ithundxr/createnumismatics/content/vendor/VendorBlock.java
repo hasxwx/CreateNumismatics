@@ -122,7 +122,7 @@ public class VendorBlock extends Block implements IBE<VendorBlockEntity>, Truste
     protected @NotNull ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos, Player player, InteractionHand hand, BlockHitResult hitResult) {
         // Shift + right-click is always a bulk transaction (sell everything / buy a full stack), for everyone.
         boolean bulk = player.isShiftKeyDown();
-        // A non-sneaking right-click on the yellow marker on either side face opens the owner configuration screen.
+        // A non-sneaking right-click on the coloured square on the front counter opens the owner configuration screen.
         boolean configClick = !bulk && isConfigRegion(state, pos, hitResult);
 
         if (level.isClientSide)
@@ -146,7 +146,7 @@ public class VendorBlock extends Block implements IBE<VendorBlockEntity>, Truste
 
     @Override
     protected @NotNull InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hitResult) {
-        // Empty-handed owner clicking the side marker still opens the configuration screen.
+        // Empty-handed owner clicking the front marker still opens the configuration screen.
         if (!player.isShiftKeyDown() && isConfigRegion(state, pos, hitResult)) {
             if (level.isClientSide)
                 return InteractionResult.SUCCESS;
@@ -160,21 +160,24 @@ public class VendorBlock extends Block implements IBE<VendorBlockEntity>, Truste
     }
 
     /**
-     * @return true if the click landed on the small marker at the lower centre of either side face,
-     * which is reserved for opening the owner configuration screen.
+     * @return true if the click landed on the coloured marker square at the lower centre of the counter's
+     * front face (green on the creative vendor, pink on the normal vendor), which opens the owner
+     * configuration screen. The face along the facing axis is accepted on both sides so the marker works
+     * regardless of how the model happens to be rotated; only a trusted player ever triggers it.
      */
     private static boolean isConfigRegion(BlockState state, BlockPos pos, BlockHitResult hitResult) {
         Direction front = state.getValue(HORIZONTAL_FACING);
         Direction face = hitResult.getDirection();
         if (face.getAxis().isVertical())
             return false;
-        if (face != front.getClockWise() && face != front.getCounterClockWise())
-            return false; // only the two side faces
+        if (face.getAxis() != front.getAxis())
+            return false; // only the front/back faces (the marker is drawn on the front)
 
         net.minecraft.world.phys.Vec3 rel = hitResult.getLocation().subtract(pos.getX(), pos.getY(), pos.getZ());
         double y = rel.y;
         double along = face.getAxis() == Direction.Axis.X ? rel.z : rel.x;
-        return y >= 0.10 && y <= 0.50 && along >= 0.25 && along <= 0.75;
+        // the marker sits on the lower counter (y 0..0.5), centred horizontally
+        return y >= 0.06 && y <= 0.48 && along >= 0.28 && along <= 0.72;
     }
 
     @Override

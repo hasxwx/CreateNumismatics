@@ -30,7 +30,7 @@
   "block.numismatics.vendor.tooltip.mode": "Mode",
   "block.numismatics.vendor.tooltip.price": "For: %s %s, %s¤",
   "block.numismatics.vendor.tooltip.stock": "Stock",
-  "block.numismatics.vendor.tooltip.summary": "Allows for the trading of items through player made shops. _Right click_ to trade one, _shift + right click_ to trade in bulk (sell your whole hand / buy a full stack). The owner _right clicks the yellow marker_ on either side to configure it.",
+  "block.numismatics.vendor.tooltip.summary": "Allows for the trading of items through player made shops. _Right click_ to trade one, _shift + right click_ to trade in bulk (sell your whole hand / buy a full stack). The owner _right clicks the coloured square_ on the front of the counter to configure it.",
   "block.numismatics.vendor.tooltip.trade_item": "Item to Trade",
   "command.numismatics.arguments.enum.invalid": "Error: Invalid enum value '%s'. Valid values are: %s",
   "gui.numismatics.bank_terminal.balance": "Balance: %s %s, %s¤",
