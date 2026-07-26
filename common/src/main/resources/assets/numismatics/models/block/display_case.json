@@ -7,6 +7,7 @@
 		"3": "numismatics:block/shop/vendor/framed_glass_small",
 		"4": "numismatics:block/shop/vendor/display_case_front",
 		"5": "create:block/brass_casing",
+		"6": "numismatics:block/shop/vendor/display_case_side",
 		"particle": "numismatics:block/shop/vendor/framed_glass_small"
 	},
 	"elements": [
@@ -16,9 +17,9 @@
 			"rotation": {"angle": 0, "axis": "y", "origin": [0.5, 10.5, 0.5]},
 			"faces": {
 				"north": {"uv": [0, 8, 16, 16], "texture": "#4"},
-				"east": {"uv": [0, 8, 16, 16], "texture": "#1"},
+				"east": {"uv": [0, 8, 16, 16], "texture": "#6"},
 				"south": {"uv": [0, 8, 16, 16], "texture": "#1"},
-				"west": {"uv": [0, 8, 16, 16], "texture": "#1"},
+				"west": {"uv": [0, 8, 16, 16], "texture": "#6"},
 				"up": {"uv": [0, 0, 16, 16], "texture": "#2"},
 				"down": {"uv": [0, 0, 16, 16], "texture": "#5"}
 			}

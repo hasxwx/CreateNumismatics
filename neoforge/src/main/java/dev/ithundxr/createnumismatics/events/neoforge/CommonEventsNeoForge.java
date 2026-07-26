@@ -3,6 +3,7 @@ package dev.ithundxr.createnumismatics.events.neoforge;
 import dev.ithundxr.createnumismatics.events.CommonEvents;
 import dev.ithundxr.createnumismatics.registry.NumismaticsBlockEntities;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionResult;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.capabilities.Capabilities.ItemHandler;
@@ -44,6 +45,12 @@ public class CommonEventsNeoForge {
 
     @SubscribeEvent
     public static void onRightClickBlock(PlayerInteractEvent.RightClickBlock event) {
-        CommonEvents.onUseBlock(event.getEntity(), event.getLevel(), event.getHand(), event.getHitVec());
+        InteractionResult result = CommonEvents.onUseBlock(event.getEntity(), event.getLevel(), event.getHand(), event.getHitVec());
+        // If our shim already handled the interaction (shift / off-hand cases), stop vanilla from running
+        // the block interaction a second time, which would double the (possibly bulk) transaction.
+        if (result.consumesAction()) {
+            event.setCancellationResult(result);
+            event.setCanceled(true);
+        }
     }
 }

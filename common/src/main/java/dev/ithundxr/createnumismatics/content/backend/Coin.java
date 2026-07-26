@@ -18,25 +18,27 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Rarity;
 import org.jetbrains.annotations.NotNull;
 
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 import static dev.ithundxr.createnumismatics.registry.NumismaticsIcons.*;
 
 /*
 64 spurs to a cog
 8 bevels to a cog
-4 sprockets to a cog
 8 cogs to a crown
 8 crowns to a sun
  */
 public enum Coin implements INamedIconOptions {
     SPUR(1, Rarity.COMMON, I_COIN_SPUR, "\uF011"),
     BEVEL(8, Rarity.COMMON, I_COIN_BEVEL, "\uF012"), // 8 spurs
-    SPROCKET(16, Rarity.COMMON, I_COIN_SPROCKET, "\uF013"), // 16 spurs, 2 bevels
-    COG(64, Rarity.UNCOMMON, I_COIN_COG, "\uF014"), // 64 spurs, 8 bevels, 4 sprockets
-    CROWN(512, Rarity.RARE, I_COIN_CROWN, "\uF015"), // 512 spurs, 64 bevels, 32 sprockets, 8 cogs
-    SUN(4096, Rarity.EPIC, I_COIN_SUN, "\uF016") // 4096 spurs, 512 bevels, 256 sprockets, 64 cogs, 8 crowns
+    COG(64, Rarity.UNCOMMON, I_COIN_COG, "\uF014"), // 64 spurs, 8 bevels
+    CROWN(512, Rarity.RARE, I_COIN_CROWN, "\uF015"), // 512 spurs, 64 bevels, 8 cogs
+    SUN(4096, Rarity.EPIC, I_COIN_SUN, "\uF016") // 4096 spurs, 512 bevels, 64 cogs, 8 crowns
     ;
     
     public static final StreamCodec<ByteBuf, Coin> STREAM_CODEC = CatnipStreamCodecBuilders.ofEnum(Coin.class);
@@ -112,7 +114,7 @@ public enum Coin implements INamedIconOptions {
 
     public Coin getDescription() {
         return switch (this) {
-            case SPUR, BEVEL, SPROCKET -> SPUR;
+            case SPUR, BEVEL -> SPUR;
             case COG, CROWN, SUN -> COG;
         };
     }
@@ -133,5 +135,32 @@ public enum Coin implements INamedIconOptions {
                 closest = coin;
         }
         return closest;
+    }
+
+    /**
+     * All coins ordered from the highest denomination to the lowest.
+     */
+    public static List<Coin> valuesHighToLow() {
+        return Arrays.stream(values())
+            .sorted(Comparator.comparingInt((Coin c) -> c.value).reversed())
+            .toList();
+    }
+
+    /**
+     * Greedily break a spur amount into the fewest possible coins (largest denominations first).
+     * @param spurs a non-negative spur amount
+     * @return a map of coin -> count whose total value equals {@code spurs} (empty map for 0)
+     */
+    public static Map<Coin, Integer> coinsForSpurs(int spurs) {
+        EnumMap<Coin, Integer> out = new EnumMap<>(Coin.class);
+        int remaining = Math.max(0, spurs);
+        for (Coin coin : valuesHighToLow()) {
+            int count = remaining / coin.value;
+            if (count > 0) {
+                out.put(coin, count);
+                remaining -= count * coin.value;
+            }
+        }
+        return out;
     }
 }

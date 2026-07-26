@@ -120,25 +120,61 @@ public class VendorBlock extends Block implements IBE<VendorBlockEntity>, Truste
 
     @Override
     protected @NotNull ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos, Player player, InteractionHand hand, BlockHitResult hitResult) {
-        if (player.isCrouching()) {
-            if (level.isClientSide)
-                return ItemInteractionResult.SUCCESS;
-            if (isTrusted(player, level, pos)) {
-                withBlockEntityDo(level, pos,
-                        be -> Utils.openScreen((ServerPlayer) player, be, be::sendToMenu));
-            }
+        // Shift + right-click is always a bulk transaction (sell everything / buy a full stack), for everyone.
+        boolean bulk = player.isShiftKeyDown();
+        // A non-sneaking right-click on the yellow marker on either side face opens the owner configuration screen.
+        boolean configClick = !bulk && isConfigRegion(state, pos, hitResult);
+
+        if (level.isClientSide)
+            return (stack.isEmpty() && !configClick)
+                ? ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION
+                : ItemInteractionResult.SUCCESS;
+
+        if (configClick && isTrusted(player, level, pos)) {
+            withBlockEntityDo(level, pos,
+                    be -> Utils.openScreen((ServerPlayer) player, be, be::sendToMenu));
             return ItemInteractionResult.SUCCESS;
         }
 
-        if (level.isClientSide)
-            return ItemInteractionResult.SUCCESS;
+        // Empty-handed clicks that aren't opening the config do nothing (avoids spurious "no money" messages).
+        if (stack.isEmpty())
+            return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
 
-        /*SliderStylePriceBehaviour priceBehaviour = BlockEntityBehaviour.get(level, pos, SliderStylePriceBehaviour.TYPE);
-        if (priceBehaviour != null && priceBehaviour.deduct(player, hand)) {
-            activate(state, level, pos);
-        }*/
-        withBlockEntityDo(level, pos, be -> be.tryTransaction(player, hand));
+        withBlockEntityDo(level, pos, be -> be.tryTransaction(player, hand, bulk));
         return ItemInteractionResult.CONSUME;
+    }
+
+    @Override
+    protected @NotNull InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hitResult) {
+        // Empty-handed owner clicking the side marker still opens the configuration screen.
+        if (!player.isShiftKeyDown() && isConfigRegion(state, pos, hitResult)) {
+            if (level.isClientSide)
+                return InteractionResult.SUCCESS;
+            if (isTrusted(player, level, pos)) {
+                withBlockEntityDo(level, pos,
+                        be -> Utils.openScreen((ServerPlayer) player, be, be::sendToMenu));
+                return InteractionResult.SUCCESS;
+            }
+        }
+        return InteractionResult.PASS;
+    }
+
+    /**
+     * @return true if the click landed on the small marker at the lower centre of either side face,
+     * which is reserved for opening the owner configuration screen.
+     */
+    private static boolean isConfigRegion(BlockState state, BlockPos pos, BlockHitResult hitResult) {
+        Direction front = state.getValue(HORIZONTAL_FACING);
+        Direction face = hitResult.getDirection();
+        if (face.getAxis().isVertical())
+            return false;
+        if (face != front.getClockWise() && face != front.getCounterClockWise())
+            return false; // only the two side faces
+
+        net.minecraft.world.phys.Vec3 rel = hitResult.getLocation().subtract(pos.getX(), pos.getY(), pos.getZ());
+        double y = rel.y;
+        double along = face.getAxis() == Direction.Axis.X ? rel.z : rel.x;
+        return y >= 0.10 && y <= 0.50 && along >= 0.25 && along <= 0.75;
     }
 
     @Override

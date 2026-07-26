@@ -16,6 +16,7 @@ import dev.ithundxr.createnumismatics.content.backend.trust_list.TrustListMenu;
 import dev.ithundxr.createnumismatics.content.bank.CardItem;
 import dev.ithundxr.createnumismatics.content.coins.CoinItem;
 import dev.ithundxr.createnumismatics.content.coins.DiscreteCoinBag;
+import dev.ithundxr.createnumismatics.events.VendorEvents;
 import dev.ithundxr.createnumismatics.registry.*;
 import dev.ithundxr.createnumismatics.registry.packets.OpenTrustListPacket;
 import dev.ithundxr.createnumismatics.util.ItemUtil;
@@ -46,6 +47,7 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -597,13 +599,30 @@ public class VendorBlockEntity extends SmartBlockEntity implements Trusted, Trus
     }
 
     public void tryTransaction(Player player, InteractionHand hand) {
+        tryTransaction(player, hand, false);
+    }
+
+    /**
+     * @param bulk if true, trade as many units as possible in one interaction (a full held stack of the
+     *             item when selling to the vendor, or a full hand's worth of the item when buying from it),
+     *             limited by stock, space, held money and available funds. If false, a single unit trade.
+     */
+    public void tryTransaction(Player player, InteractionHand hand, boolean bulk) {
         switch (mode) {
-            case SELL -> trySellTo(player, hand);
-            case BUY -> tryBuyFrom(player, hand);
+            case SELL -> trySellTo(player, hand, bulk);
+            case BUY -> tryBuyFrom(player, hand, bulk);
         }
     }
 
-    private void trySellTo(Player player, InteractionHand hand) {
+    /**
+     * Vendor SELL mode: the player buys items from the vendor.
+     * <p>
+     * Payment is made with coins held in {@code hand} (which are broken down as needed, with change
+     * returned to the player's inventory) or with a bound bank card. When {@code bulk} is set the player
+     * buys as many units as one hand can hold ({@link ItemStack#getMaxStackSize()}), capped by how much of
+     * the held money can afford and by the vendor's stock (a creative vendor has unlimited stock).
+     */
+    private void trySellTo(Player player, InteractionHand hand, boolean bulk) {
         if (level == null) return;
         // condense stock
         // (try to) charge cost
@@ -614,52 +633,82 @@ public class VendorBlockEntity extends SmartBlockEntity implements Trusted, Trus
 
         condenseItems();
 
-        if (isCreativeVendor()) {
-            if (price.deduct(player, hand, false)) {
-                ItemStack output = selling.copy();
-                ItemUtil.givePlayerItem(player, output);
-                giveSellingAdvancements(player);
+        int unitCount = Math.max(1, selling.getCount());
+        int unitPrice = getTotalPrice();
 
-                level.playSound(null, getBlockPos(), SoundEvents.ARROW_HIT_PLAYER, SoundSource.BLOCKS, 0.5f, 1.0f);
-                notifyUpdate();
-            } else {
-                // insufficient funds
-                player.displayClientMessage(Component.translatable("gui.numismatics.vendor.insufficient_funds")
-                    .withStyle(ChatFormatting.DARK_RED), true);
-                level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
-            }
-        } else {
-            for (ItemStack stack : items) {
-                if (matchesSellingItem(stack) && stack.getCount() >= selling.getCount()) {
-                    if (price.deduct(player, hand, true)) {
-                        ItemStack output = stack.split(selling.getCount());
-                        ItemUtil.givePlayerItem(player, output);
-                        giveSellingAdvancements(player);
+        // how many units we are willing to buy this interaction (a full hand of the item when bulk)
+        int maxByStack = bulk ? Math.max(1, selling.getMaxStackSize() / unitCount) : 1;
+        // ... capped by stock (creative vendors are unlimited)
+        int maxByStock = isCreativeVendor() ? maxByStack : countMatchingStock() / unitCount;
+        int desired = Math.min(maxByStack, maxByStock);
 
-                        level.playSound(null, getBlockPos(), SoundEvents.ARROW_HIT_PLAYER, SoundSource.BLOCKS, 0.5f, 1.0f);
-                        notifyUpdate();
-                    } else {
-                        // insufficient funds
-                        player.displayClientMessage(Component.translatable("gui.numismatics.vendor.insufficient_funds")
-                            .withStyle(ChatFormatting.DARK_RED), true);
-                        level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
-                    }
-                    return;
-                }
-            }
-
-            // out of stock
-            String ownerName = UsernameUtils.INSTANCE.getName(owner, null);
-            if (ownerName != null) {
-                player.displayClientMessage(Component.translatable("gui.numismatics.vendor.out_of_stock.named", ownerName)
-                    .withStyle(ChatFormatting.DARK_RED), true);
-                level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
-            } else {
-                player.displayClientMessage(Component.translatable("gui.numismatics.vendor.out_of_stock")
-                    .withStyle(ChatFormatting.DARK_RED), true);
-                level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
-            }
+        if (desired <= 0) {
+            notifyOutOfStock(player);
+            return;
         }
+
+        ItemStack handStack = player.getItemInHand(hand);
+        VendorTransaction.PaymentMethod method;
+        UUID accountId = null;
+        int trades;
+
+        if (NumismaticsTags.AllItemTags.CARDS.matches(handStack)) {
+            method = VendorTransaction.PaymentMethod.CARD;
+            UUID id = CardItem.isBound(handStack) ? CardItem.get(handStack) : null;
+            BankAccount account = id == null ? null : Numismatics.BANK.getAccount(id);
+            if (account == null || !account.isAuthorized(player)) {
+                notifyInsufficientFunds(player);
+                return;
+            }
+            accountId = id;
+            trades = unitPrice <= 0 ? desired : Math.min(desired, account.getBalance() / unitPrice);
+            if (trades <= 0) {
+                notifyInsufficientFunds(player);
+                return;
+            }
+            if (unitPrice > 0 && !account.deduct(trades * unitPrice)) {
+                notifyInsufficientFunds(player);
+                return;
+            }
+            if (!isCreativeVendor())
+                depositPriceToSelf(trades);
+        } else if (handStack.getItem() instanceof CoinItem coinItem) {
+            method = VendorTransaction.PaymentMethod.COINS;
+            int coinValue = coinItem.coin.value;
+            int handValue = handStack.getCount() * coinValue;
+            trades = unitPrice <= 0 ? desired : Math.min(desired, handValue / unitPrice);
+            if (trades <= 0) {
+                notifyInsufficientFunds(player);
+                return;
+            }
+            int totalCost = trades * unitPrice;
+            // consume the fewest coins from hand that cover the cost, then refund the change
+            int coinsToConsume = coinValue <= 0 ? 0
+                : Math.min(handStack.getCount(), (totalCost + coinValue - 1) / coinValue);
+            int consumedValue = coinsToConsume * coinValue;
+            handStack.shrink(coinsToConsume);
+            player.setItemInHand(hand, handStack);
+            int change = consumedValue - totalCost;
+            if (change > 0)
+                giveCoins(player, change);
+            if (!isCreativeVendor())
+                depositPriceToSelf(trades);
+        } else {
+            // not holding money
+            notifyInsufficientFunds(player);
+            return;
+        }
+
+        // dispense the goods
+        if (!isCreativeVendor())
+            removeStock(unitCount * trades);
+        ItemStack output = selling.copyWithCount(unitCount * trades);
+        ItemUtil.givePlayerItem(player, output);
+        giveSellingAdvancements(player);
+
+        level.playSound(null, getBlockPos(), SoundEvents.ARROW_HIT_PLAYER, SoundSource.BLOCKS, 0.5f, 1.0f);
+        notifyUpdate();
+        fireTransactionEvent(player, true, selling, unitCount, trades, unitPrice, method, accountId);
     }
 
     private void giveSellingAdvancements(Player player) {
@@ -679,7 +728,16 @@ public class VendorBlockEntity extends SmartBlockEntity implements Trusted, Trus
         }
     }
 
-    private void tryBuyFrom(Player player, InteractionHand hand) {
+    /**
+     * Vendor BUY mode: the player sells items to the vendor.
+     * <p>
+     * When {@code bulk} is set, every matching item in the held stack is sold in as many unit-trades as
+     * the vendor can accept (limited by its storage space) and afford (limited by its coin inventory or
+     * bound account; a creative vendor is unlimited). The proceeds are paid to the player as loose coins,
+     * unless the player holds a bound bank card in their off-hand, in which case the balance is deposited
+     * onto that card's account instead.
+     */
+    private void tryBuyFrom(Player player, InteractionHand hand, boolean bulk) {
         if (level == null) return;
         ItemStack buying = getSellingItem();
         if (buying.isEmpty())
@@ -702,71 +760,93 @@ public class VendorBlockEntity extends SmartBlockEntity implements Trusted, Trus
             return;
         }
 
-        if (handStack.getCount() < buying.getCount()) {
+        int unitCount = Math.max(1, buying.getCount());
+        int unitPrice = getTotalPrice();
+
+        if (handStack.getCount() < unitCount) {
             player.displayClientMessage(Component.translatable("gui.numismatics.vendor.too_few_items")
                 .withStyle(ChatFormatting.DARK_RED), true);
             level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
             return;
         }
 
-        // check if the vendor has space
-        if (!hasSpace()) {
-            String ownerName = UsernameUtils.INSTANCE.getName(owner, null);
-            if (ownerName != null) {
-                player.displayClientMessage(Component.translatable("gui.numismatics.vendor.full.named", ownerName)
-                    .withStyle(ChatFormatting.DARK_RED), true);
-                level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
-            } else {
-                player.displayClientMessage(Component.translatable("gui.numismatics.vendor.full")
-                    .withStyle(ChatFormatting.DARK_RED), true);
-                level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
-            }
+        // how many unit-trades the player is offering
+        int maxByHand = bulk ? handStack.getCount() / unitCount : 1;
+        // ... capped by the vendor's free space (creative vendors are unlimited)
+        int maxBySpace = isCreativeVendor() ? maxByHand : totalSpaceForBuying() / unitCount;
+        int desired = Math.min(maxByHand, maxBySpace);
+
+        if (desired <= 0) {
+            notifyFull(player);
             return;
         }
 
-        // check if the vendor has enough money
-        if (isCreativeVendor() || price.canPayOut()) {
-            handStack.shrink(buying.getCount());
-            player.setItemInHand(hand, handStack);
-
-            addBoughtItem(buying.copy());
-
-            if (!isCreativeVendor())
-                price.deductFromSelf(false);
-
-            price.pay(player);
-
-            level.playSound(null, getBlockPos(), SoundEvents.ARROW_HIT_PLAYER, SoundSource.BLOCKS, 0.5f, 1.0f);
-            notifyUpdate();
-
-            return;
-        } else if (getCardId() != null) {
-            BankAccount account = Numismatics.BANK.getAccount(getCardId());
-            if (account != null && account.isAuthorized(owner) && account.deduct(price.getTotalPrice())) {
-                handStack.shrink(buying.getCount());
-                player.setItemInHand(hand, handStack);
-
-                addBoughtItem(buying.copy());
-
-                price.pay(player);
-
-                level.playSound(null, getBlockPos(), SoundEvents.ARROW_HIT_PLAYER, SoundSource.BLOCKS, 0.5f, 1.0f);
-                notifyUpdate();
-
-                return;
-            }
-        }
-
-        // insufficient funds (return early on success)
-        String ownerName = UsernameUtils.INSTANCE.getName(owner, null);
-        if (ownerName != null) {
-            player.displayClientMessage(Component.translatable("gui.numismatics.vendor.insufficient_funds.named", ownerName)
-                .withStyle(ChatFormatting.DARK_RED), true);
+        // work out how much the vendor can afford to pay out
+        UUID vendorAccountId = getDepositAccount();
+        BankAccount vendorAccount = vendorAccountId == null ? null : Numismatics.BANK.getAccount(vendorAccountId);
+        int affordable;
+        if (isCreativeVendor()) {
+            affordable = desired;
+        } else if (vendorAccountId != null) {
+            // vendor pays from its bound account (loose coins are swept into it every tick)
+            affordable = (vendorAccount == null || !vendorAccount.isAuthorized(owner)) ? 0
+                : unitPrice <= 0 ? desired : Math.min(desired, vendorAccount.getBalance() / unitPrice);
         } else {
-            player.displayClientMessage(Component.translatable("gui.numismatics.vendor.insufficient_funds")
-                .withStyle(ChatFormatting.DARK_RED), true);
+            // vendor pays from its own coin inventory, in the configured denominations
+            int coinTrades = desired;
+            for (Coin coin : Coin.values()) {
+                int p = getPrice(coin);
+                if (p > 0)
+                    coinTrades = Math.min(coinTrades, getCoinCount(coin) / p);
+            }
+            affordable = coinTrades;
         }
-        level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
+
+        int trades = Math.min(desired, affordable);
+        if (trades <= 0) {
+            notifyInsufficientFundsNamed(player);
+            return;
+        }
+
+        // deduct the payout from the vendor
+        if (!isCreativeVendor()) {
+            if (vendorAccountId != null) {
+                if (unitPrice > 0 && (vendorAccount == null || !vendorAccount.deduct(trades * unitPrice))) {
+                    notifyInsufficientFundsNamed(player);
+                    return;
+                }
+            } else {
+                for (int i = 0; i < trades; i++)
+                    price.deductFromSelf(false);
+            }
+        }
+
+        // take the goods from the player and store them
+        int totalItems = unitCount * trades;
+        handStack.shrink(totalItems);
+        player.setItemInHand(hand, handStack);
+        addBoughtItem(buying.copyWithCount(totalItems));
+
+        // pay the player: off-hand card deposits the balance, otherwise hand out loose coins
+        VendorTransaction.PaymentMethod method = VendorTransaction.PaymentMethod.COINS;
+        UUID payoutAccountId = null;
+        ItemStack offhand = player.getOffhandItem();
+        UUID offhandCardAccount = (hand == InteractionHand.MAIN_HAND
+            && NumismaticsTags.AllItemTags.CARDS.matches(offhand) && CardItem.isBound(offhand))
+            ? CardItem.get(offhand) : null;
+        BankAccount offhandAccount = offhandCardAccount == null ? null : Numismatics.BANK.getAccount(offhandCardAccount);
+        if (offhandAccount != null) {
+            offhandAccount.deposit(trades * unitPrice);
+            method = VendorTransaction.PaymentMethod.CARD;
+            payoutAccountId = offhandCardAccount;
+        } else {
+            for (int i = 0; i < trades; i++)
+                price.pay(player);
+        }
+
+        level.playSound(null, getBlockPos(), SoundEvents.ARROW_HIT_PLAYER, SoundSource.BLOCKS, 0.5f, 1.0f);
+        notifyUpdate();
+        fireTransactionEvent(player, false, buying, unitCount, trades, unitPrice, method, payoutAccountId);
     }
 
     private void addBoughtItem(ItemStack stack) {
@@ -791,6 +871,142 @@ public class VendorBlockEntity extends SmartBlockEntity implements Trusted, Trus
         }
         notifyUpdate();
     }
+
+    /* Begin bulk / change-making helpers */
+
+    /**
+     * @return the total number of stored items matching the selling item (SELL mode stock)
+     */
+    private int countMatchingStock() {
+        int count = 0;
+        for (ItemStack stack : items) {
+            if (matchesSellingItem(stack))
+                count += stack.getCount();
+        }
+        return count;
+    }
+
+    /**
+     * Remove up to {@code amount} matching items from storage.
+     * @return the number actually removed
+     */
+    private int removeStock(int amount) {
+        int remaining = amount;
+        for (int i = 0; i < items.size() && remaining > 0; i++) {
+            ItemStack stack = items.get(i);
+            if (matchesSellingItem(stack)) {
+                int take = Math.min(remaining, stack.getCount());
+                stack.shrink(take);
+                remaining -= take;
+                if (stack.isEmpty())
+                    items.set(i, ItemStack.EMPTY);
+            }
+        }
+        return amount - remaining;
+    }
+
+    /**
+     * @return the total number of additional items the vendor can store for the buying item (BUY mode space)
+     */
+    private int totalSpaceForBuying() {
+        ItemStack buying = getSellingItem();
+        int space = 0;
+        for (ItemStack stack : items) {
+            if (stack.isEmpty()) {
+                space += buying.getMaxStackSize();
+            } else if (matchesSellingItem(stack) && stack.getCount() < stack.getMaxStackSize()) {
+                space += stack.getMaxStackSize() - stack.getCount();
+            }
+        }
+        return space;
+    }
+
+    /**
+     * Give {@code spurs} worth of coins to the player (used to return change), largest denominations first.
+     */
+    private void giveCoins(Player player, int spurs) {
+        for (Map.Entry<Coin, Integer> entry : Coin.coinsForSpurs(spurs).entrySet()) {
+            int count = entry.getValue();
+            while (count > 0) {
+                int give = Math.min(count, 64);
+                count -= give;
+                ItemUtil.givePlayerItem(player, entry.getKey().asStack(give));
+            }
+        }
+    }
+
+    /**
+     * Add the configured price {@code times} over to the vendor's own funds (coin inventory or bound account).
+     */
+    private void depositPriceToSelf(int times) {
+        if (times <= 0)
+            return;
+        for (Coin coin : Coin.values()) {
+            int count = getPrice(coin);
+            if (count > 0)
+                addCoin(coin, count * times);
+        }
+    }
+
+    private void fireTransactionEvent(Player player, boolean playerBuying, ItemStack unitItem, int unitCount,
+                                      int transactionCount, int unitPrice, VendorTransaction.PaymentMethod method,
+                                      @Nullable UUID accountId) {
+        if (transactionCount <= 0)
+            return;
+        if (level instanceof ServerLevel serverLevel && player instanceof ServerPlayer serverPlayer) {
+            VendorEvents.onVendorTransaction(new VendorTransaction(
+                serverLevel, getBlockPos(), owner, isCreativeVendor(), serverPlayer,
+                playerBuying, unitItem.copyWithCount(unitCount), unitCount, transactionCount, unitPrice, method, accountId));
+        }
+    }
+
+    private void notifyInsufficientFunds(Player player) {
+        if (level == null) return;
+        player.displayClientMessage(Component.translatable("gui.numismatics.vendor.insufficient_funds")
+            .withStyle(ChatFormatting.DARK_RED), true);
+        level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
+    }
+
+    private void notifyInsufficientFundsNamed(Player player) {
+        if (level == null) return;
+        String ownerName = UsernameUtils.INSTANCE.getName(owner, null);
+        if (ownerName != null) {
+            player.displayClientMessage(Component.translatable("gui.numismatics.vendor.insufficient_funds.named", ownerName)
+                .withStyle(ChatFormatting.DARK_RED), true);
+        } else {
+            player.displayClientMessage(Component.translatable("gui.numismatics.vendor.insufficient_funds")
+                .withStyle(ChatFormatting.DARK_RED), true);
+        }
+        level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
+    }
+
+    private void notifyOutOfStock(Player player) {
+        if (level == null) return;
+        String ownerName = UsernameUtils.INSTANCE.getName(owner, null);
+        if (ownerName != null) {
+            player.displayClientMessage(Component.translatable("gui.numismatics.vendor.out_of_stock.named", ownerName)
+                .withStyle(ChatFormatting.DARK_RED), true);
+        } else {
+            player.displayClientMessage(Component.translatable("gui.numismatics.vendor.out_of_stock")
+                .withStyle(ChatFormatting.DARK_RED), true);
+        }
+        level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
+    }
+
+    private void notifyFull(Player player) {
+        if (level == null) return;
+        String ownerName = UsernameUtils.INSTANCE.getName(owner, null);
+        if (ownerName != null) {
+            player.displayClientMessage(Component.translatable("gui.numismatics.vendor.full.named", ownerName)
+                .withStyle(ChatFormatting.DARK_RED), true);
+        } else {
+            player.displayClientMessage(Component.translatable("gui.numismatics.vendor.full")
+                .withStyle(ChatFormatting.DARK_RED), true);
+        }
+        level.playSound(null, getBlockPos(), AllSoundEvents.DENY.getMainEvent(), SoundSource.BLOCKS, 0.5f, 1.0f);
+    }
+
+    /* End bulk / change-making helpers */
 
     @Override
     public void openTrustListMenu(ServerPlayer player) {

@@ -20,15 +20,6 @@
     },
     {
       "type": "bitmap",
-      "file": "numismatics:item/coin/sprocket.png",
-      "ascent": 8,
-      "height": 10,
-      "chars": [
-        "\uF013"
-      ]
-    },
-    {
-      "type": "bitmap",
       "file": "numismatics:item/coin/cog.png",
       "ascent": 8,
       "height": 10,
