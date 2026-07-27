@@ -120,25 +120,64 @@ public class VendorBlock extends Block implements IBE<VendorBlockEntity>, Truste
 
     @Override
     protected @NotNull ItemInteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos, Player player, InteractionHand hand, BlockHitResult hitResult) {
-        if (player.isCrouching()) {
-            if (level.isClientSide)
-                return ItemInteractionResult.SUCCESS;
-            if (isTrusted(player, level, pos)) {
-                withBlockEntityDo(level, pos,
-                        be -> Utils.openScreen((ServerPlayer) player, be, be::sendToMenu));
-            }
+        // Shift + right-click is always a bulk transaction (sell everything / buy a full stack), for everyone.
+        boolean bulk = player.isShiftKeyDown();
+        // A non-sneaking right-click on the coloured square on the front counter opens the owner configuration screen.
+        boolean configClick = !bulk && isConfigRegion(state, pos, hitResult);
+
+        if (level.isClientSide)
+            return (stack.isEmpty() && !configClick)
+                ? ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION
+                : ItemInteractionResult.SUCCESS;
+
+        if (configClick && isTrusted(player, level, pos)) {
+            withBlockEntityDo(level, pos,
+                    be -> Utils.openScreen((ServerPlayer) player, be, be::sendToMenu));
             return ItemInteractionResult.SUCCESS;
         }
 
-        if (level.isClientSide)
-            return ItemInteractionResult.SUCCESS;
+        // Empty-handed clicks that aren't opening the config do nothing (avoids spurious "no money" messages).
+        if (stack.isEmpty())
+            return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
 
-        /*SliderStylePriceBehaviour priceBehaviour = BlockEntityBehaviour.get(level, pos, SliderStylePriceBehaviour.TYPE);
-        if (priceBehaviour != null && priceBehaviour.deduct(player, hand)) {
-            activate(state, level, pos);
-        }*/
-        withBlockEntityDo(level, pos, be -> be.tryTransaction(player, hand));
+        withBlockEntityDo(level, pos, be -> be.tryTransaction(player, hand, bulk));
         return ItemInteractionResult.CONSUME;
+    }
+
+    @Override
+    protected @NotNull InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hitResult) {
+        // Empty-handed owner clicking the front marker still opens the configuration screen.
+        if (!player.isShiftKeyDown() && isConfigRegion(state, pos, hitResult)) {
+            if (level.isClientSide)
+                return InteractionResult.SUCCESS;
+            if (isTrusted(player, level, pos)) {
+                withBlockEntityDo(level, pos,
+                        be -> Utils.openScreen((ServerPlayer) player, be, be::sendToMenu));
+                return InteractionResult.SUCCESS;
+            }
+        }
+        return InteractionResult.PASS;
+    }
+
+    /**
+     * @return true if the click landed on the coloured marker square at the lower centre of the counter's
+     * front face (green on the creative vendor, pink on the normal vendor), which opens the owner
+     * configuration screen. The face along the facing axis is accepted on both sides so the marker works
+     * regardless of how the model happens to be rotated; only a trusted player ever triggers it.
+     */
+    private static boolean isConfigRegion(BlockState state, BlockPos pos, BlockHitResult hitResult) {
+        Direction front = state.getValue(HORIZONTAL_FACING);
+        Direction face = hitResult.getDirection();
+        if (face.getAxis().isVertical())
+            return false;
+        if (face.getAxis() != front.getAxis())
+            return false; // only the front/back faces (the marker is drawn on the front)
+
+        net.minecraft.world.phys.Vec3 rel = hitResult.getLocation().subtract(pos.getX(), pos.getY(), pos.getZ());
+        double y = rel.y;
+        double along = face.getAxis() == Direction.Axis.X ? rel.z : rel.x;
+        // the marker sits on the lower counter (y 0..0.5), centred horizontally
+        return y >= 0.06 && y <= 0.48 && along >= 0.28 && along <= 0.72;
     }
 
     @Override

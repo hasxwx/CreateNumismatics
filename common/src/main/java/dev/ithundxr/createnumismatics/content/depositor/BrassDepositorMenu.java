@@ -68,7 +68,7 @@ public class BrassDepositorMenu extends MenuBase<BrassDepositorBlockEntity> {
         int labelY = 46;
         int labelYIncrement = 22;
 
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < Coin.values().length; i++) {
             Coin coin = Coin.values()[i];
             int slotX = i < 3 ? labelX1 : labelX2;
             int slotY = labelY + ((i%3) * labelYIncrement);
